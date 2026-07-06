@@ -16,7 +16,13 @@ struct SnapshotRenderer {
         vm.urlsText = "https://www.youtube.com/watch?v=yG6Xu_gAgh4\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ"
         vm.outputFolder = "~/Downloads"
         vm.cookiesFile = ""
-        vm.logs = "Ready\n[info] This is a design snapshot.\n"
+        vm.logs = "準備完了\n[INFO] デザイン確認用スナップショット\n"
+        vm.hasYtDlp = true
+        vm.hasFfmpeg = true
+        vm.hasJsRuntime = true
+        vm.ytDlpStatus = .ready
+        vm.ffmpegStatus = .ready
+        vm.jsRuntimeStatus = .ready
 
         let view = ContentView()
             .environmentObject(vm)

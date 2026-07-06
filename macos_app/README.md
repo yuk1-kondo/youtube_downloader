@@ -8,9 +8,10 @@ chmod +x build_app.sh notarize_app.sh
 ./build_app.sh
 ```
 
-`build_app.sh` tries to bundle `yt-dlp`, `ffmpeg`, and `ffprobe` into the app (`Contents/Resources/bin`) from your local PATH.
+`build_app.sh` bundles portable `yt-dlp`, `ffmpeg`, and `ffprobe` into the app (`Contents/Resources/bin`).
 If your local `yt-dlp` is a Python wrapper script (common with Homebrew/pip), the build script automatically fetches the portable `yt-dlp_macos` release binary so distributed apps work on other Macs.
-If you want explicit paths, you can set:
+`ffmpeg` and `ffprobe` are always fetched as static release builds for both `arm64` (Apple Silicon) and `amd64` (Intel). Homebrew-linked binaries are not bundled because they break on other Macs.
+If you want explicit paths for portable local binaries, you can set:
 
 ```bash
 YTDLP_PATH=/path/to/yt-dlp FFMPEG_PATH=/path/to/ffmpeg FFPROBE_PATH=/path/to/ffprobe ./build_app.sh
@@ -60,9 +61,11 @@ open "/Users/yuki/youtube_downloader/macos_app/dist/YouTube Download Studio.app"
 On launch, the app now checks for newer `yt-dlp`, `ffmpeg`, and `ffprobe` and updates them in:
 
 - `~/Library/Application Support/YouTubeDownloadStudio/bin`
+- `~/Library/Application Support/YouTubeDownloadStudio/bin/arm64` or `.../bin/amd64` for ffmpeg/ffprobe
 
 This avoids modifying the signed app bundle directly. The check runs at most once every 6 hours.
-If the network is unavailable, the app keeps using bundled binaries (or system binaries) and continues working.
+If ffmpeg is missing or broken, the app tries to download portable binaries immediately on launch.
+If the network is unavailable, the app keeps using bundled binaries (or runnable system binaries) and continues working.
 
 ## Package DMG (local distribution)
 

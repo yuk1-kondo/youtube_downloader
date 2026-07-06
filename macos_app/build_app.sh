@@ -49,12 +49,65 @@ swift "$ICON_SWIFT" "$ICON_PNG"
 YTDLP_SOURCE="${YTDLP_PATH:-$(command -v yt-dlp || true)}"
 FFMPEG_SOURCE="${FFMPEG_PATH:-$(command -v ffmpeg || true)}"
 FFPROBE_SOURCE="${FFPROBE_PATH:-$(command -v ffprobe || true)}"
+FFMPEG_RELEASE_BASE="${FFMPEG_RELEASE_BASE:-https://ffmpeg.martin-riedl.de/redirect/latest/macos}"
 
 is_macho_binary() {
   local target="$1"
   local info
   info="$(file "$target")"
   [[ "$info" == *"Mach-O"* ]]
+}
+
+verify_runnable() {
+  local bin="$1"
+  [[ -n "$bin" && -x "$bin" ]] || return 1
+  if "$bin" -version >/dev/null 2>&1; then
+    return 0
+  fi
+  "$bin" --version >/dev/null 2>&1
+}
+
+is_portable_binary() {
+  local bin="$1"
+  verify_runnable "$bin" || return 1
+  ! otool -L "$bin" 2>/dev/null | grep -qE '/opt/homebrew/Cellar|/usr/local/Cellar'
+}
+
+fetch_portable_ffmpeg_pair() {
+  local arch="$1"
+  local dest_dir="$2"
+  local ffmpeg_zip="$BUILD_DIR/ffmpeg-${arch}.zip"
+  local ffprobe_zip="$BUILD_DIR/ffprobe-${arch}.zip"
+  local work_dir="$BUILD_DIR/ffmpeg-${arch}"
+
+  mkdir -p "$dest_dir" "$work_dir"
+  rm -f "$ffmpeg_zip" "$ffprobe_zip"
+  rm -rf "$work_dir"/*
+  mkdir -p "$work_dir"
+
+  echo "Fetching portable ffmpeg/ffprobe for ${arch}..."
+  curl -fL --silent --show-error "${FFMPEG_RELEASE_BASE}/${arch}/release/ffmpeg.zip" -o "$ffmpeg_zip"
+  curl -fL --silent --show-error "${FFMPEG_RELEASE_BASE}/${arch}/release/ffprobe.zip" -o "$ffprobe_zip"
+  ditto -x -k "$ffmpeg_zip" "$work_dir"
+  ditto -x -k "$ffprobe_zip" "$work_dir"
+
+  [[ -x "$work_dir/ffmpeg" && -x "$work_dir/ffprobe" ]] || {
+    echo "Error: ffmpeg/ffprobe not found in ${arch} archive." >&2
+    return 1
+  }
+  verify_runnable "$work_dir/ffmpeg" || {
+    echo "Error: downloaded ffmpeg (${arch}) is not runnable." >&2
+    return 1
+  }
+  verify_runnable "$work_dir/ffprobe" || {
+    echo "Error: downloaded ffprobe (${arch}) is not runnable." >&2
+    return 1
+  }
+
+  cp "$work_dir/ffmpeg" "$dest_dir/ffmpeg"
+  cp "$work_dir/ffprobe" "$dest_dir/ffprobe"
+  chmod +x "$dest_dir/ffmpeg" "$dest_dir/ffprobe"
+  echo "Bundled: ffmpeg/ffprobe (${arch}, portable release)"
 }
 
 if [[ -n "$YTDLP_SOURCE" && -x "$YTDLP_SOURCE" ]] && is_macho_binary "$YTDLP_SOURCE"; then
@@ -74,13 +127,25 @@ else
   fi
 fi
 
-if [[ -n "$FFMPEG_SOURCE" && -x "$FFMPEG_SOURCE" && -n "$FFPROBE_SOURCE" && -x "$FFPROBE_SOURCE" ]]; then
-  cp "$FFMPEG_SOURCE" "$BUNDLED_BIN_DIR/ffmpeg"
-  cp "$FFPROBE_SOURCE" "$BUNDLED_BIN_DIR/ffprobe"
-  chmod +x "$BUNDLED_BIN_DIR/ffmpeg" "$BUNDLED_BIN_DIR/ffprobe"
-  echo "Bundled: ffmpeg/ffprobe"
+if [[ -n "$FFMPEG_SOURCE" && -x "$FFMPEG_SOURCE" && -n "$FFPROBE_SOURCE" && -x "$FFPROBE_SOURCE" ]] \
+  && is_portable_binary "$FFMPEG_SOURCE" && is_portable_binary "$FFPROBE_SOURCE"; then
+  mkdir -p "$BUNDLED_BIN_DIR/arm64" "$BUNDLED_BIN_DIR/amd64"
+  for arch in arm64 amd64; do
+    cp "$FFMPEG_SOURCE" "$BUNDLED_BIN_DIR/${arch}/ffmpeg"
+    cp "$FFPROBE_SOURCE" "$BUNDLED_BIN_DIR/${arch}/ffprobe"
+    chmod +x "$BUNDLED_BIN_DIR/${arch}/ffmpeg" "$BUNDLED_BIN_DIR/${arch}/ffprobe"
+  done
+  echo "Bundled: ffmpeg/ffprobe (portable local binaries for arm64/amd64)"
+elif [[ -n "$FFMPEG_SOURCE" && -n "$FFPROBE_SOURCE" ]]; then
+  echo "Warning: local ffmpeg/ffprobe depend on Homebrew libraries and were not bundled." >&2
+  echo "Warning: fetching portable ffmpeg/ffprobe release builds instead." >&2
+  mkdir -p "$BUNDLED_BIN_DIR/arm64" "$BUNDLED_BIN_DIR/amd64"
+  fetch_portable_ffmpeg_pair arm64 "$BUNDLED_BIN_DIR/arm64"
+  fetch_portable_ffmpeg_pair amd64 "$BUNDLED_BIN_DIR/amd64"
 else
-  echo "Warning: ffmpeg/ffprobe not found in PATH (or FFMPEG_PATH/FFPROBE_PATH)." >&2
+  mkdir -p "$BUNDLED_BIN_DIR/arm64" "$BUNDLED_BIN_DIR/amd64"
+  fetch_portable_ffmpeg_pair arm64 "$BUNDLED_BIN_DIR/arm64"
+  fetch_portable_ffmpeg_pair amd64 "$BUNDLED_BIN_DIR/amd64"
 fi
 
 sips -z 16 16 "$ICON_PNG" --out "$ICONSET_DIR/icon_16x16.png" >/dev/null
@@ -128,7 +193,7 @@ cat > "$PLIST_PATH" <<EOF
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.2</string>
+  <string>1.3</string>
   <key>CFBundleVersion</key>
   <string>1</string>
   <key>LSMinimumSystemVersion</key>
@@ -140,6 +205,8 @@ cat > "$PLIST_PATH" <<EOF
 EOF
 
 chmod +x "$BIN_PATH"
+
+xattr -cr "$APP_DIR" 2>/dev/null || true
 
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
   codesign --force --deep --sign - "$APP_DIR"

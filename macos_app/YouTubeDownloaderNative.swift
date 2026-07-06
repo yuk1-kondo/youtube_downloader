@@ -15,11 +15,19 @@ struct YouTubeDownloaderNativeApp: App {
         }
         .defaultSize(width: 1160, height: 900)
         .commands {
+            CommandGroup(after: .pasteboard) {
+                Button("ダウンロード開始") { vm.startDownload() }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(vm.isRunning)
+                Button("キャンセル") { vm.cancelDownload() }
+                    .keyboardShortcut(".", modifiers: .command)
+                    .disabled(!vm.isRunning)
+            }
             CommandGroup(replacing: .appInfo) {
-                Button("About YouTube Download Studio") {
+                Button("YouTube Download Studio について") {
                     NSApp.activate(ignoringOtherApps: true)
                     NSApp.orderFrontStandardAboutPanel(options: [
-                        .applicationVersion: "1.2",
+                        .applicationVersion: "1.3",
                         .version: "",
                         .credits: NSAttributedString(string: "by YUKI KONDO")
                     ])
@@ -33,38 +41,34 @@ struct YouTubeDownloaderNativeApp: App {
 struct ContentView: View {
     @EnvironmentObject var vm: DownloadViewModel
 
+    private var inputsDisabled: Bool {
+        vm.isRunning || vm.isUpdatingDependencies
+    }
+
     var body: some View {
         ZStack {
             Color(nsColor: .windowBackgroundColor)
                 .ignoresSafeArea()
 
-            #if SNAPSHOT_APP
             VStack(spacing: 14) {
                 header
                 dependencyStrip
+                if vm.showDependencyWarning {
+                    dependencyWarningBanner
+                }
                 sourceSection
                 settingsSection
                 actionSection
+                if vm.showCompletionActions {
+                    completionSection
+                }
                 logSection
+                    .frame(maxHeight: .infinity)
                 footer
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 24)
-            #else
-            ScrollView {
-                VStack(spacing: 14) {
-                    header
-                    dependencyStrip
-                    sourceSection
-                    settingsSection
-                    actionSection
-                    logSection
-                    footer
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 24)
-            }
-            #endif
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -77,7 +81,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("YouTube Download Studio")
                     .font(.system(size: 30, weight: .bold))
-                Text("Batch download videos and audio with native macOS controls")
+                Text("YouTube 動画・音声をバッチダウンロード")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -85,7 +89,7 @@ struct ContentView: View {
 
             VStack(alignment: .trailing, spacing: 5) {
                 StatusPill(label: vm.statusLabel, tint: vm.statusTint)
-                Text(vm.isRunning ? "yt-dlp is active" : "Ready to start")
+                Text(vm.statusSubtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -94,25 +98,63 @@ struct ContentView: View {
 
     private var dependencyStrip: some View {
         NativeCard {
-            HStack(spacing: 8) {
-                DependencyChip(name: "yt-dlp", ok: vm.hasYtDlp)
-                DependencyChip(name: "ffmpeg", ok: vm.hasFfmpeg)
-                DependencyChip(name: "node / deno", ok: vm.hasJsRuntime)
-                Spacer(minLength: 8)
-                Button("Refresh") { vm.refreshEnvironment() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    DependencyChip(
+                        name: "yt-dlp",
+                        status: vm.ytDlpStatus,
+                        hint: vm.ytDlpStatus == .missing ? "ダウンロードに必須" : nil
+                    )
+                    DependencyChip(
+                        name: "ffmpeg",
+                        status: vm.ffmpegStatus,
+                        hint: vm.ffmpegStatus == .missing ? "MP3変換・MP4結合に必要" : nil
+                    )
+                    DependencyChip(
+                        name: "node / deno",
+                        status: vm.jsRuntimeStatus,
+                        hint: vm.jsRuntimeStatus == .missing ? "一部の形式取得に必要" : nil
+                    )
+                    Spacer(minLength: 8)
+                    Button("再確認") { vm.refreshEnvironment() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                        .disabled(inputsDisabled)
+                }
             }
         }
     }
 
+    private var dependencyWarningBanner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("必要なコンポーネントが不足しています")
+                    .font(.subheadline.weight(.semibold))
+                Text(vm.dependencyWarningMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+        )
+    }
+
     private var sourceSection: some View {
-        NativeSection(title: "Source URLs", subtitle: "One URL per line") {
+        NativeSection(title: "ソース URL", subtitle: "1行に1つの URL を入力") {
             TextEditor(text: $vm.urlsText)
                 .font(.system(size: 13, weight: .regular, design: .monospaced))
                 .scrollContentBackground(.hidden)
                 .padding(8)
                 .frame(minHeight: 120, maxHeight: 170)
+                .disabled(inputsDisabled)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color(nsColor: .textBackgroundColor))
@@ -125,20 +167,30 @@ struct ContentView: View {
     }
 
     private var settingsSection: some View {
-        NativeSection(title: "Download Settings") {
+        NativeSection(title: "ダウンロード設定") {
             VStack(alignment: .leading, spacing: 10) {
-                inputRow(title: "Save Folder", placeholder: "Output folder", text: $vm.outputFolder) {
+                inputRow(
+                    title: "保存先フォルダ",
+                    placeholder: "保存先フォルダ",
+                    text: $vm.outputFolder,
+                    disabled: inputsDisabled
+                ) {
                     vm.pickOutputFolder()
                 }
 
-                inputRow(title: "cookies.txt", placeholder: "Optional cookie file", text: $vm.cookiesFile) {
+                inputRow(
+                    title: "Cookie ファイル（任意）",
+                    placeholder: "cookies.txt のパス",
+                    text: $vm.cookiesFile,
+                    disabled: inputsDisabled
+                ) {
                     vm.pickCookiesFile()
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Maximum Quality")
+                    Text("最高画質")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(vm.audioOnly ? .tertiary : .secondary)
 
                     ViewThatFits(in: .horizontal) {
                         Picker("", selection: $vm.quality) {
@@ -148,20 +200,29 @@ struct ContentView: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
+                        .disabled(inputsDisabled || vm.audioOnly)
 
-                        Picker("Quality", selection: $vm.quality) {
+                        Picker("画質", selection: $vm.quality) {
                             ForEach(DownloadViewModel.qualityOptions, id: \.self) { q in
                                 Text("\(q)p").tag(q)
                             }
                         }
                         .pickerStyle(.menu)
+                        .disabled(inputsDisabled || vm.audioOnly)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Toggle("Extract audio only (MP3)", isOn: $vm.audioOnly)
-                        .toggleStyle(.switch)
+                    if vm.audioOnly {
+                        Text("音声のみモードでは画質設定は使用されません")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
 
-                    Text("Tip: keep cookies empty for public videos")
+                    Toggle("音声のみ抽出（MP3）", isOn: $vm.audioOnly)
+                        .toggleStyle(.switch)
+                        .disabled(inputsDisabled)
+
+                    Text("ヒント: 公開動画なら Cookie ファイルは空のままで問題ありません")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -169,7 +230,13 @@ struct ContentView: View {
         }
     }
 
-    private func inputRow(title: String, placeholder: String, text: Binding<String>, action: @escaping () -> Void) -> some View {
+    private func inputRow(
+        title: String,
+        placeholder: String,
+        text: Binding<String>,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.subheadline.weight(.semibold))
@@ -177,8 +244,10 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 TextField(placeholder, text: text)
                     .textFieldStyle(.roundedBorder)
-                Button("Browse", action: action)
+                    .disabled(disabled)
+                Button("参照...", action: action)
                     .buttonStyle(.bordered)
+                    .disabled(disabled)
             }
         }
     }
@@ -186,53 +255,105 @@ struct ContentView: View {
     private var actionSection: some View {
         NativeCard {
             HStack(spacing: 10) {
-                Button(vm.isRunning ? "Downloading..." : "Download") { vm.startDownload() }
+                Button(vm.isRunning ? "ダウンロード中..." : "ダウンロード") { vm.startDownload() }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .disabled(vm.isRunning)
+                    .disabled(inputsDisabled)
 
-                Button("Clear Log") { vm.clearLog() }
+                if vm.isRunning {
+                    Button("キャンセル") { vm.cancelDownload() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                }
+
+                Button("ログをクリア") { vm.clearLog() }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
+                    .disabled(vm.isRunning)
 
                 Spacer()
 
                 if vm.isRunning {
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                    Text("Running")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if let progress = vm.downloadProgress {
+                        ProgressView(value: progress)
+                            .progressViewStyle(.linear)
+                            .frame(maxWidth: 180)
+                    } else {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("実行中")
+                            .font(.caption.weight(.semibold))
+                        if !vm.progressDetail.isEmpty {
+                            Text(vm.progressDetail)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
                 }
             }
         }
     }
 
-    private var logSection: some View {
-        NativeSection(title: "Activity Log") {
-            ScrollView {
-                Text(vm.logs)
-                    .font(.system(size: 12, weight: .regular, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+    private var completionSection: some View {
+        NativeCard {
+            HStack(spacing: 10) {
+                Image(systemName: vm.lastRunFailed ? "xmark.circle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(vm.lastRunFailed ? .red : .green)
+                Text(vm.lastRunFailed ? "ダウンロードに失敗しました" : "ダウンロードが完了しました")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if !vm.lastRunFailed {
+                    Button("Finder で表示") { vm.showOutputInFinder() }
+                        .buttonStyle(.borderedProminent)
+                }
+                if vm.lastRunFailed {
+                    Button("再試行") { vm.startDownload() }
+                        .buttonStyle(.borderedProminent)
+                }
+                Button("閉じる") { vm.dismissCompletionActions() }
+                    .buttonStyle(.bordered)
             }
-            .frame(minHeight: 220)
-            .padding(10)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color(nsColor: .textBackgroundColor))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
-                    )
-            )
+        }
+    }
+
+    private var logSection: some View {
+        NativeSection(title: "実行ログ") {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Text(vm.logs)
+                        .font(.system(size: 12, weight: .regular, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                    Color.clear
+                        .frame(height: 1)
+                        .id("logEnd")
+                }
+                .frame(minHeight: 180)
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color(nsColor: .textBackgroundColor))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                        )
+                )
+                .onChange(of: vm.logs) { _ in
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo("logEnd", anchor: .bottom)
+                    }
+                }
+            }
         }
     }
 
     private var footer: some View {
         HStack {
             Spacer()
-            Text("v\(appVersion) · Developed by YUKI_KONDO")
+            Text("v\(appVersion) · Developed by YUKI KONDO")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -245,7 +366,7 @@ struct ContentView: View {
            !version.isEmpty {
             return version
         }
-        return "1.0"
+        return "1.3"
     }
 }
 
@@ -294,31 +415,221 @@ struct StatusPill: View {
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .foregroundStyle(tint.opacity(0.95))
-            .background(Color(nsColor: .controlBackgroundColor))
+            .foregroundStyle(tint)
+            .background(tint.opacity(0.14))
             .clipShape(Capsule())
-            .overlay(Capsule().stroke(Color(nsColor: .separatorColor), lineWidth: 1))
+            .overlay(Capsule().stroke(tint.opacity(0.35), lineWidth: 1))
+            .accessibilityLabel("ステータス: \(label)")
+    }
+}
+
+enum DependencyStatus {
+    case ready
+    case missing
+    case checking
+
+    var label: String {
+        switch self {
+        case .ready: "利用可能"
+        case .missing: "未検出"
+        case .checking: "確認中"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .ready: .green
+        case .missing: .orange
+        case .checking: .yellow
+        }
     }
 }
 
 struct DependencyChip: View {
     let name: String
-    let ok: Bool
+    let status: DependencyStatus
+    var hint: String?
 
     var body: some View {
-        let statusText = ok ? "Installed" : "Missing"
-        HStack(spacing: 5) {
-            Circle()
-                .fill(ok ? .green : .orange)
-                .frame(width: 8, height: 8)
-            Text("\(name) \(statusText)")
-                .font(.caption.weight(.medium))
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(status.color)
+                    .frame(width: 8, height: 8)
+                Text("\(name) \(status.label)")
+                    .font(.caption.weight(.medium))
+            }
+            if let hint, status == .missing {
+                Text(hint)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(Color(nsColor: .separatorColor), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+        )
+        .accessibilityLabel("\(name) \(status.label)")
+        .accessibilityHint(hint ?? "")
+    }
+}
+
+private enum BinaryLocator {
+    static let ffmpegReleaseBase = "https://ffmpeg.martin-riedl.de/redirect/latest/macos"
+    static let searchDirectories = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+
+    static func currentMacArch() -> String {
+        var systemInfo = utsname()
+        uname(&systemInfo)
+        let machine = withUnsafePointer(to: &systemInfo.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) {
+                String(cString: $0)
+            }
+        }
+        return machine == "arm64" ? "arm64" : "amd64"
+    }
+
+    static func applicationSupportDirectory() -> URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("YouTubeDownloadStudio", isDirectory: true)
+    }
+
+    static func isRunnable(at path: String, arguments: [String] = ["-version"]) -> Bool {
+        guard FileManager.default.isExecutableFile(atPath: path) else { return false }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+
+        do {
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
+    static func resolve(_ name: String) -> String? {
+        let args = smokeTestArguments(for: name)
+        for candidate in candidatePaths(for: name) {
+            if isRunnable(at: candidate, arguments: args) {
+                return candidate
+            }
+        }
+
+        for candidate in candidatePaths(for: name) {
+            if FileManager.default.isExecutableFile(atPath: candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    private static func smokeTestArguments(for name: String) -> [String] {
+        switch name {
+        case "yt-dlp", "node", "deno":
+            return ["--version"]
+        default:
+            return ["-version"]
+        }
+    }
+
+    static func resolveFfmpegLocation() -> String? {
+        for directory in ffmpegDirectoryCandidates() {
+            let ffmpeg = directory.appendingPathComponent("ffmpeg").path
+            let ffprobe = directory.appendingPathComponent("ffprobe").path
+            if isRunnable(at: ffmpeg) && isRunnable(at: ffprobe) {
+                return directory.path
+            }
+        }
+        return nil
+    }
+
+    static func ffmpegDownloadURLs(for arch: String) -> (ffmpeg: URL, ffprobe: URL) {
+        (
+            URL(string: "\(ffmpegReleaseBase)/\(arch)/release/ffmpeg.zip")!,
+            URL(string: "\(ffmpegReleaseBase)/\(arch)/release/ffprobe.zip")!
+        )
+    }
+
+    static func parseFfmpegVersion(_ output: String) -> String? {
+        captureFirstGroup(pattern: "ff(?:mpeg|probe) version\\s+([^\\s]+)", in: output)
+    }
+
+    static func parseFfmpegVersionFromDownloadURL(_ url: URL) -> String? {
+        for component in url.pathComponents.reversed() {
+            if let version = captureFirstGroup(pattern: "(\\d+\\.\\d+(?:\\.\\d+)?)", in: component) {
+                return version
+            }
+        }
+        return nil
+    }
+
+    private static func ffmpegDirectoryCandidates() -> [URL] {
+        var directories: [URL] = []
+        let arch = currentMacArch()
+
+        if let supportDir = applicationSupportDirectory() {
+            directories.append(supportDir.appendingPathComponent("bin").appendingPathComponent(arch, isDirectory: true))
+            directories.append(supportDir.appendingPathComponent("bin", isDirectory: true))
+        }
+
+        if let resourceURL = Bundle.main.resourceURL {
+            directories.append(resourceURL.appendingPathComponent("bin").appendingPathComponent(arch, isDirectory: true))
+            directories.append(resourceURL.appendingPathComponent("bin", isDirectory: true))
+        }
+
+        let envPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let envDirs = envPath.split(separator: ":").map(String.init)
+        for dir in (envDirs + searchDirectories).uniqued() {
+            directories.append(URL(fileURLWithPath: dir, isDirectory: true))
+        }
+
+        return directories
+    }
+
+    private static func candidatePaths(for name: String) -> [String] {
+        var paths: [String] = []
+        let arch = currentMacArch()
+
+        if let supportDir = applicationSupportDirectory() {
+            paths.append(supportDir.appendingPathComponent("bin").appendingPathComponent(name).path)
+            paths.append(supportDir.appendingPathComponent("bin").appendingPathComponent(arch).appendingPathComponent(name).path)
+        }
+
+        if let resourceURL = Bundle.main.resourceURL {
+            paths.append(resourceURL.appendingPathComponent("bin").appendingPathComponent(name).path)
+            paths.append(resourceURL.appendingPathComponent("bin").appendingPathComponent(arch).appendingPathComponent(name).path)
+        }
+
+        let envPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let envDirs = envPath.split(separator: ":").map(String.init)
+        for dir in (envDirs + searchDirectories).uniqued() {
+            paths.append(URL(fileURLWithPath: dir).appendingPathComponent(name).path)
+        }
+
+        return paths
+    }
+
+    private static func captureFirstGroup(pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, options: [], range: range),
+              match.numberOfRanges > 1,
+              let valueRange = Range(match.range(at: 1), in: text) else {
+            return nil
+        }
+        return String(text[valueRange])
     }
 }
 
@@ -331,23 +642,74 @@ final class DownloadViewModel: ObservableObject {
     @Published var quality = 1080
     @Published var audioOnly = false
     @Published var cookiesFile = ""
-    @Published var logs = "Ready\n"
+    @Published var logs = "準備完了\n"
     @Published var isRunning = false
-    @Published var statusLabel = "Ready"
+    @Published var isUpdatingDependencies = false
+    @Published var statusLabel = "準備完了"
     @Published var statusTint = Color(red: 0.35, green: 0.46, blue: 0.64)
+    @Published var downloadProgress: Double?
+    @Published var progressDetail = ""
+    @Published var showCompletionActions = false
+    @Published var lastRunFailed = false
 
     @Published var hasYtDlp = false
     @Published var hasFfmpeg = false
     @Published var hasJsRuntime = false
+    @Published var ytDlpStatus: DependencyStatus = .checking
+    @Published var ffmpegStatus: DependencyStatus = .checking
+    @Published var jsRuntimeStatus: DependencyStatus = .checking
 
     private var currentProcess: Process?
+    private var wasCancelled = false
+
+    var statusSubtitle: String {
+        if isUpdatingDependencies {
+            return "依存関係を確認中..."
+        }
+        if isRunning {
+            return progressDetail.isEmpty ? "yt-dlp を実行中" : progressDetail
+        }
+        if showCompletionActions && !lastRunFailed {
+            return "保存先フォルダを確認できます"
+        }
+        return "ダウンロードを開始できます"
+    }
+
+    var showDependencyWarning: Bool {
+        !isUpdatingDependencies && (!hasYtDlp || !hasFfmpeg)
+    }
+
+    var dependencyWarningMessage: String {
+        var messages: [String] = []
+        if !hasYtDlp {
+            messages.append("yt-dlp が見つかりません。初回起動時はインターネット接続が必要です。")
+        }
+        if !hasFfmpeg {
+            if audioOnly {
+                messages.append("ffmpeg がないため MP3 変換ができません（音声ファイルのみ保存されます）。")
+            } else {
+                messages.append("ffmpeg がないため MP4 結合ができません（利用可能な単一形式のみ保存されます）。")
+            }
+        }
+        if !hasJsRuntime {
+            messages.append("node / deno がないため、一部の動画形式が取得できない場合があります。")
+        }
+        return messages.joined(separator: " ")
+    }
 
     init() {
         refreshEnvironment()
+        #if !SNAPSHOT_APP
         runStartupDependencyUpdate()
+        #endif
     }
 
     private func runStartupDependencyUpdate() {
+        isUpdatingDependencies = true
+        ytDlpStatus = .checking
+        ffmpegStatus = .checking
+        jsRuntimeStatus = .checking
+
         Task.detached { [weak self] in
             guard let self else { return }
             let result = await BinaryAutoUpdater.shared.updateIfNeeded()
@@ -355,17 +717,50 @@ final class DownloadViewModel: ObservableObject {
                 for line in result.logs {
                     self.append(line)
                 }
+                self.isUpdatingDependencies = false
                 self.refreshEnvironment()
             }
         }
     }
 
     func refreshEnvironment() {
-        hasYtDlp = Self.resolveBinary("yt-dlp") != nil
-        let ffmpeg = Self.resolveBinary("ffmpeg")
-        let ffprobe = Self.resolveBinary("ffprobe")
-        hasFfmpeg = ffmpeg != nil && ffprobe != nil
-        hasJsRuntime = Self.resolveBinary("node") != nil || Self.resolveBinary("deno") != nil
+        hasYtDlp = BinaryLocator.resolve("yt-dlp") != nil
+        hasFfmpeg = BinaryLocator.resolveFfmpegLocation() != nil
+        hasJsRuntime = BinaryLocator.resolve("node") != nil || BinaryLocator.resolve("deno") != nil
+
+        if isUpdatingDependencies {
+            ytDlpStatus = .checking
+            ffmpegStatus = .checking
+            jsRuntimeStatus = .checking
+        } else {
+            ytDlpStatus = hasYtDlp ? .ready : .missing
+            ffmpegStatus = hasFfmpeg ? .ready : .missing
+            jsRuntimeStatus = hasJsRuntime ? .ready : .missing
+        }
+    }
+
+    func dismissCompletionActions() {
+        showCompletionActions = false
+        lastRunFailed = false
+    }
+
+    func showOutputInFinder() {
+        let path = expandPath(outputFolder)
+        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path)
+    }
+
+    func cancelDownload() {
+        guard isRunning, let process = currentProcess else { return }
+        wasCancelled = true
+        process.terminate()
+    }
+
+    private func presentAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.runModal()
     }
 
     func pickOutputFolder() {
@@ -390,16 +785,18 @@ final class DownloadViewModel: ObservableObject {
     }
 
     func clearLog() {
+        guard !isRunning else { return }
         logs = ""
-        append("Ready")
-        if !isRunning {
-            statusLabel = "Ready"
-            statusTint = Color(red: 0.35, green: 0.46, blue: 0.64)
-        }
+        append("準備完了")
+        statusLabel = "準備完了"
+        statusTint = Color(red: 0.35, green: 0.46, blue: 0.64)
+        dismissCompletionActions()
     }
 
     func startDownload() {
         if isRunning { return }
+
+        dismissCompletionActions()
 
         let urls = urlsText
             .split(whereSeparator: \.isNewline)
@@ -407,44 +804,53 @@ final class DownloadViewModel: ObservableObject {
             .filter { !$0.isEmpty }
 
         guard !urls.isEmpty else {
-            append("[ERROR] Please add at least one URL")
-            statusLabel = "Input Error"
+            append("[ERROR] URL を1件以上入力してください")
+            statusLabel = "入力エラー"
             statusTint = .orange
+            presentAlert(title: "入力エラー", message: "YouTube の URL を1件以上入力してください。")
             return
         }
 
-        guard let ytDlpBin = Self.resolveBinary("yt-dlp") else {
-            append("[ERROR] yt-dlp not found. Internet connection may be required on first launch to download dependencies")
-            append("[INFO] If this persists, install manually: brew install yt-dlp ffmpeg")
-            statusLabel = "Dependency Missing"
+        guard let ytDlpBin = BinaryLocator.resolve("yt-dlp") else {
+            append("[ERROR] yt-dlp が見つかりません。初回起動時はインターネット接続が必要です")
+            append("[INFO] 解決しない場合: brew install yt-dlp ffmpeg")
+            statusLabel = "依存関係不足"
             statusTint = .orange
+            presentAlert(
+                title: "yt-dlp が見つかりません",
+                message: "初回起動時はインターネット接続が必要です。しばらく待ってから「再確認」を押してください。"
+            )
             return
         }
 
         do {
             try FileManager.default.createDirectory(atPath: expandPath(outputFolder), withIntermediateDirectories: true)
         } catch {
-            append("[ERROR] Could not create output folder: \(error.localizedDescription)")
-            statusLabel = "Folder Error"
+            append("[ERROR] 保存先フォルダを作成できません: \(error.localizedDescription)")
+            statusLabel = "フォルダエラー"
             statusTint = .red
+            presentAlert(title: "フォルダエラー", message: "保存先フォルダを作成できませんでした。")
             return
         }
 
-        let ffmpegBin = Self.resolveBinary("ffmpeg")
-        let ffprobeBin = Self.resolveBinary("ffprobe")
-        let hasFfmpegPair = ffmpegBin != nil && ffprobeBin != nil
+        let ffmpegLocation = BinaryLocator.resolveFfmpegLocation()
+        let hasFfmpegPair = ffmpegLocation != nil
 
         if !hasFfmpegPair {
-            append("[WARN] ffmpeg/ffprobe not found, merge and MP3 conversion may be limited")
+            append("[WARN] ffmpeg / ffprobe が見つかりません。MP3 変換と MP4 結合は制限されます")
         }
         if !hasJsRuntime {
-            append("[WARN] node/deno not found, some formats may be missing")
+            append("[WARN] node / deno が見つかりません。一部の形式が取得できない場合があります")
         }
 
         isRunning = true
-        statusLabel = "Downloading"
+        wasCancelled = false
+        lastRunFailed = false
+        downloadProgress = nil
+        progressDetail = "開始中..."
+        statusLabel = "ダウンロード中"
         statusTint = Color(red: 0.32, green: 0.45, blue: 0.71)
-        append("=== Start ===")
+        append("=== 開始 ===")
 
         var commonArgs: [String] = [
             "--newline",
@@ -457,8 +863,8 @@ final class DownloadViewModel: ObservableObject {
             commonArgs += ["--cookies", cookies]
         }
 
-        if hasFfmpegPair, let ffmpegBin {
-            commonArgs += ["--ffmpeg-location", URL(fileURLWithPath: ffmpegBin).deletingLastPathComponent().path]
+        if hasFfmpegPair, let ffmpegLocation {
+            commonArgs += ["--ffmpeg-location", ffmpegLocation]
         }
 
         var formatArgs: [String] = []
@@ -539,19 +945,27 @@ final class DownloadViewModel: ObservableObject {
             output.fileHandleForReading.readabilityHandler = nil
             Task { @MainActor in
                 let outputText = outputCapture.snapshot()
-                if proc.terminationStatus == 0 {
-                    self.append("=== Completed ===")
+                if self.wasCancelled {
+                    self.append("=== キャンセル ===")
+                    self.statusLabel = "キャンセル"
+                    self.statusTint = .orange
+                    self.lastRunFailed = false
+                    self.showCompletionActions = false
+                } else if proc.terminationStatus == 0 {
+                    self.append("=== 完了 ===")
                     if !audioOnly,
                        requestedQuality > 360,
                        outputText.contains("Downloading 1 format(s): 18") {
-                        self.append("[WARN] Only 360p format was available from YouTube for this video. Try updating yt-dlp or using cookies.txt for better quality.")
+                        self.append("[WARN] この動画は 360p のみ取得できました。yt-dlp の更新または Cookie ファイルの利用を検討してください。")
                     }
-                    self.statusLabel = "Completed"
+                    self.statusLabel = "完了"
                     self.statusTint = .green
+                    self.lastRunFailed = false
+                    self.showCompletionActions = true
                 } else {
                     let shouldRetry403 = hasFallback && outputText.contains("HTTP Error 403")
                     if shouldRetry403, let fallbackArguments {
-                        self.append("[WARN] YouTube returned 403 in default mode. Retrying with compatibility client (quality may be limited)")
+                        self.append("[WARN] YouTube が 403 を返しました。互換モードで再試行します（画質が制限される場合があります）")
                         self.currentProcess = nil
                         self.runProcess(
                             executable: executable,
@@ -562,12 +976,17 @@ final class DownloadViewModel: ObservableObject {
                         )
                         return
                     }
-                    self.append("[ERROR] Process exited with code \(proc.terminationStatus)")
-                    self.statusLabel = "Failed"
+                    self.append("[ERROR] 処理が終了コード \(proc.terminationStatus) で失敗しました")
+                    self.statusLabel = "失敗"
                     self.statusTint = .red
+                    self.lastRunFailed = true
+                    self.showCompletionActions = true
                 }
                 self.isRunning = false
                 self.currentProcess = nil
+                self.wasCancelled = false
+                self.downloadProgress = nil
+                self.progressDetail = ""
             }
         }
 
@@ -576,9 +995,10 @@ final class DownloadViewModel: ObservableObject {
             currentProcess = process
         } catch {
             isRunning = false
-            append("[ERROR] Could not start yt-dlp: \(error.localizedDescription)")
-            statusLabel = "Launch Error"
+            append("[ERROR] yt-dlp を起動できません: \(error.localizedDescription)")
+            statusLabel = "起動エラー"
             statusTint = .red
+            presentAlert(title: "起動エラー", message: "yt-dlp を起動できませんでした。")
         }
     }
 
@@ -588,6 +1008,45 @@ final class DownloadViewModel: ObservableObject {
         if !message.hasSuffix("\n") {
             logs += "\n"
         }
+        updateProgress(from: message)
+    }
+
+    private func updateProgress(from message: String) {
+        if let percent = Self.extractDownloadPercent(from: message) {
+            downloadProgress = percent / 100.0
+            progressDetail = String(format: "ダウンロード %.1f%%", percent)
+            return
+        }
+
+        if message.contains("[ExtractAudio]") {
+            progressDetail = "音声を変換中..."
+            downloadProgress = nil
+            return
+        }
+
+        if message.contains("[Merger]") || message.contains("Merging") {
+            progressDetail = "ファイルを結合中..."
+            downloadProgress = nil
+            return
+        }
+
+        if message.hasPrefix("[download]") && message.contains("100%") {
+            downloadProgress = 1.0
+            progressDetail = "ダウンロード 100%"
+        }
+    }
+
+    private static func extractDownloadPercent(from message: String) -> Double? {
+        guard message.contains("[download]") else { return nil }
+        guard let regex = try? NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)\%"#) else { return nil }
+        let range = NSRange(message.startIndex..<message.endIndex, in: message)
+        guard let match = regex.firstMatch(in: message, options: [], range: range),
+              match.numberOfRanges > 1,
+              let valueRange = Range(match.range(at: 1), in: message),
+              let value = Double(message[valueRange]) else {
+            return nil
+        }
+        return value
     }
 
     private func optionalPath(_ path: String) -> String? {
@@ -598,56 +1057,6 @@ final class DownloadViewModel: ObservableObject {
 
     private func expandPath(_ path: String) -> String {
         NSString(string: path).expandingTildeInPath
-    }
-
-    private static func resolveBinary(_ name: String) -> String? {
-        if let managed = managedBinary(name) {
-            return managed
-        }
-
-        if let bundled = bundledBinary(name) {
-            return bundled
-        }
-
-        let envPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
-        let envDirs = envPath.split(separator: ":").map(String.init)
-        let defaultDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-        let dirs = (envDirs + defaultDirs).uniqued()
-
-        for dir in dirs {
-            let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name).path
-            if FileManager.default.isExecutableFile(atPath: candidate) {
-                return candidate
-            }
-        }
-        return nil
-    }
-
-    private static func bundledBinary(_ name: String) -> String? {
-        guard let resourceURL = Bundle.main.resourceURL else { return nil }
-        let candidate = resourceURL.appendingPathComponent("bin").appendingPathComponent(name).path
-        if FileManager.default.isExecutableFile(atPath: candidate) {
-            return candidate
-        }
-        return nil
-    }
-
-    private static func managedBinary(_ name: String) -> String? {
-        guard let supportDir = applicationSupportDirectory() else { return nil }
-        let candidate = supportDir
-            .appendingPathComponent("bin", isDirectory: true)
-            .appendingPathComponent(name)
-            .path
-        if FileManager.default.isExecutableFile(atPath: candidate) {
-            return candidate
-        }
-        return nil
-    }
-
-    private static func applicationSupportDirectory() -> URL? {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first?
-            .appendingPathComponent("YouTubeDownloadStudio", isDirectory: true)
     }
 }
 
@@ -684,6 +1093,14 @@ private actor BinaryAutoUpdater {
         }
 
         if !shouldCheck(stateFile: stateFileURL(supportDir)) {
+            if BinaryLocator.resolveFfmpegLocation() == nil {
+                do {
+                    let ffmpegMessages = try await updateFfmpegPairIfNeeded(supportDir: supportDir)
+                    return UpdateResult(logs: ffmpegMessages)
+                } catch {
+                    return UpdateResult(logs: ["[WARN] ffmpeg update failed: \(error.localizedDescription)"])
+                }
+            }
             return UpdateResult(logs: [])
         }
 
@@ -756,32 +1173,49 @@ private actor BinaryAutoUpdater {
     }
 
     private func updateFfmpegPairIfNeeded(supportDir: URL) async throws -> [String] {
-        let latestVersion = try await latestFfmpegVersionFromHead()
+        let arch = BinaryLocator.currentMacArch()
+        let destDir = ffmpegArchBinDirectory(supportDir)
+        try fileManager.createDirectory(at: destDir, withIntermediateDirectories: true)
 
-        let localFfmpegVersion = existingBinary(named: "ffmpeg")
-            .flatMap { commandOutput(executable: $0, arguments: ["-version"]) }
-            .flatMap(parseFfmpegVersion)
-        let localFfprobeVersion = existingBinary(named: "ffprobe")
-            .flatMap { commandOutput(executable: $0, arguments: ["-version"]) }
-            .flatMap(parseFfmpegVersion)
+        let ffmpegDest = destDir.appendingPathComponent("ffmpeg")
+        let ffprobeDest = destDir.appendingPathComponent("ffprobe")
 
-        if localFfmpegVersion == latestVersion && localFfprobeVersion == latestVersion {
+        let localFfmpegVersion = BinaryLocator.isRunnable(at: ffmpegDest.path)
+            ? commandOutput(executable: ffmpegDest.path, arguments: ["-version"]).flatMap(BinaryLocator.parseFfmpegVersion)
+            : nil
+        let localFfprobeVersion = BinaryLocator.isRunnable(at: ffprobeDest.path)
+            ? commandOutput(executable: ffprobeDest.path, arguments: ["-version"]).flatMap(BinaryLocator.parseFfmpegVersion)
+            : nil
+
+        let urls = BinaryLocator.ffmpegDownloadURLs(for: arch)
+        let (ffmpegZip, ffmpegResponse) = try await session.download(from: urls.ffmpeg)
+        defer { try? fileManager.removeItem(at: ffmpegZip) }
+
+        guard let http = ffmpegResponse as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let latestVersion = http.url.flatMap(BinaryLocator.parseFfmpegVersionFromDownloadURL) else {
+            throw NSError(domain: "BinaryAutoUpdater", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not determine latest ffmpeg version"])
+        }
+
+        let needsUpdate = localFfmpegVersion != latestVersion
+            || localFfprobeVersion != latestVersion
+            || !BinaryLocator.isRunnable(at: ffmpegDest.path)
+            || !BinaryLocator.isRunnable(at: ffprobeDest.path)
+
+        if !needsUpdate {
             return []
         }
 
-        let ffmpegURL = URL(string: "https://evermeet.cx/ffmpeg/getrelease/zip")!
-        let ffprobeURL = URL(string: "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip")!
-
+        try installExecutableFromZip(at: ffmpegZip, executableName: "ffmpeg", destination: ffmpegDest)
         try await downloadAndInstallFromZip(
-            from: ffmpegURL,
-            executableName: "ffmpeg",
-            destination: binDirectory(supportDir).appendingPathComponent("ffmpeg")
-        )
-        try await downloadAndInstallFromZip(
-            from: ffprobeURL,
+            from: urls.ffprobe,
             executableName: "ffprobe",
-            destination: binDirectory(supportDir).appendingPathComponent("ffprobe")
+            destination: ffprobeDest
         )
+
+        guard BinaryLocator.isRunnable(at: ffmpegDest.path),
+              BinaryLocator.isRunnable(at: ffprobeDest.path) else {
+            throw NSError(domain: "BinaryAutoUpdater", code: 8, userInfo: [NSLocalizedDescriptionKey: "Installed ffmpeg/ffprobe are not runnable"])
+        }
 
         let oldFfmpeg = localFfmpegVersion ?? "not installed"
         let oldFfprobe = localFfprobeVersion ?? "not installed"
@@ -789,6 +1223,10 @@ private actor BinaryAutoUpdater {
             "[INFO] Updated ffmpeg (\(oldFfmpeg) -> \(latestVersion))",
             "[INFO] Updated ffprobe (\(oldFfprobe) -> \(latestVersion))"
         ]
+    }
+
+    private func ffmpegArchBinDirectory(_ supportDir: URL) -> URL {
+        binDirectory(supportDir).appendingPathComponent(BinaryLocator.currentMacArch(), isDirectory: true)
     }
 
     private func latestYtDlpVersion() async throws -> String {
@@ -803,22 +1241,6 @@ private actor BinaryAutoUpdater {
         return payload.tag_name
     }
 
-    private func latestFfmpegVersionFromHead() async throws -> String {
-        var request = URLRequest(url: URL(string: "https://evermeet.cx/ffmpeg/getrelease/zip")!)
-        request.httpMethod = "HEAD"
-        let (_, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse,
-              let disposition = http.value(forHTTPHeaderField: "Content-Disposition") else {
-            throw NSError(domain: "BinaryAutoUpdater", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not read ffmpeg release headers"])
-        }
-
-        guard let filename = captureFirstGroup(pattern: "filename=\"?([^\";]+)", in: disposition),
-              let version = captureFirstGroup(pattern: "(\\d+\\.\\d+(?:\\.\\d+)?)", in: filename) else {
-            throw NSError(domain: "BinaryAutoUpdater", code: 3, userInfo: [NSLocalizedDescriptionKey: "Could not parse ffmpeg version"])
-        }
-        return version
-    }
-
     private func downloadAndInstallBinary(from url: URL, destination: URL) async throws {
         let (tempFile, response) = try await session.download(from: url)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -829,10 +1251,15 @@ private actor BinaryAutoUpdater {
 
     private func downloadAndInstallFromZip(from url: URL, executableName: String, destination: URL) async throws {
         let (zipFile, response) = try await session.download(from: url)
+        defer { try? fileManager.removeItem(at: zipFile) }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw NSError(domain: "BinaryAutoUpdater", code: 5, userInfo: [NSLocalizedDescriptionKey: "Download failed: \(url.absoluteString)"])
         }
 
+        try installExecutableFromZip(at: zipFile, executableName: executableName, destination: destination)
+    }
+
+    private func installExecutableFromZip(at zipFile: URL, executableName: String, destination: URL) throws {
         let workDir = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try fileManager.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: workDir) }
@@ -873,31 +1300,7 @@ private actor BinaryAutoUpdater {
     }
 
     private func existingBinary(named name: String) -> String? {
-        if let supportDir = supportDirectory() {
-            let managed = binDirectory(supportDir).appendingPathComponent(name).path
-            if fileManager.isExecutableFile(atPath: managed) {
-                return managed
-            }
-        }
-
-        if let resourceURL = Bundle.main.resourceURL {
-            let bundled = resourceURL.appendingPathComponent("bin").appendingPathComponent(name).path
-            if fileManager.isExecutableFile(atPath: bundled) {
-                return bundled
-            }
-        }
-
-        let envPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
-        let envDirs = envPath.split(separator: ":").map(String.init)
-        let defaultDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-
-        for dir in (envDirs + defaultDirs).uniqued() {
-            let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name).path
-            if fileManager.isExecutableFile(atPath: candidate) {
-                return candidate
-            }
-        }
-        return nil
+        BinaryLocator.resolve(name)
     }
 
     private func commandOutput(executable: String, arguments: [String]) -> String? {
@@ -918,21 +1321,6 @@ private actor BinaryAutoUpdater {
         } catch {
             return nil
         }
-    }
-
-    private func parseFfmpegVersion(_ output: String) -> String? {
-        captureFirstGroup(pattern: "ff(?:mpeg|probe) version\\s+([^\\s]+)", in: output)
-    }
-
-    private func captureFirstGroup(pattern: String, in text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, options: [], range: range),
-              match.numberOfRanges > 1,
-              let valueRange = Range(match.range(at: 1), in: text) else {
-            return nil
-        }
-        return String(text[valueRange])
     }
 
     private func runCommand(executable: String, arguments: [String]) throws {
